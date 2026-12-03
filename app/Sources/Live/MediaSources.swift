@@ -79,9 +79,10 @@ final class ScreenCaptureSource: NSObject, LiveMediaSource, SCStreamOutput, SCSt
 
         let stream = SCStream(filter: target.filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
-        if producesVideo {
-            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
-        }
+        // SCK produce frame video anche in sola-audio (64×64 a 2 fps): senza un
+        // output .screen registrato li scarta loggando "stream output NOT found"
+        // due volte al secondo. Lo registriamo sempre; in sola-audio li ignora.
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
         origin = CMClockGetTime(CMClockGetHostTimeClock())
         try await stream.startCapture()
         self.stream = stream
@@ -117,7 +118,7 @@ final class ScreenCaptureSource: NSObject, LiveMediaSource, SCStreamOutput, SCSt
         case .audio:
             handlers.systemAudio(sampleBuffer)
         case .screen:
-            guard Self.isCompleteFrame(sampleBuffer) else { return }
+            guard producesVideo, Self.isCompleteFrame(sampleBuffer) else { return }
             lastFrame = sampleBuffer
             lastEmit = CMClockGetTime(CMClockGetHostTimeClock()).seconds
             handlers.video(sampleBuffer)

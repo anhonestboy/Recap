@@ -16,7 +16,12 @@ final class LivePanelController: ObservableObject {
     @Published var expanded = AppSettings.livePanelExpanded {
         didSet {
             AppSettings.defaults.set(expanded, forKey: SettingsKey.livePanelExpanded)
-            layout(animated: true)
+            // Mai ridimensionare la finestra dentro la transazione SwiftUI che
+            // ha cambiato `expanded` (il toggle è in un withAnimation): AppKit
+            // e SwiftUI si rincorrono sui passaggi di constraint finché AppKit
+            // non solleva NSGenericException e l'app crasha. Si rimanda al
+            // giro successivo del run loop.
+            scheduleLayout(animated: true)
         }
     }
     @Published var tab: LivePanelTab = .notes
@@ -143,13 +148,38 @@ final class LivePanelController: ObservableObject {
             frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - size.width)
             frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - size.height)
         }
-        panel.setFrame(frame, display: true, animate: animated && panel.isVisible)
+        // Mai animare la cornice della finestra: il contenuto è già animato
+        // da SwiftUI (withAnimation sul toggle) e le due animazioni insieme
+        // mandano NSHostingView in un ciclo di Update Constraints finché
+        // AppKit non solleva NSGenericException → crash. Verificato: con una
+        // sola delle due animazioni nessun crash, con entrambe crash al primo
+        // toggle. `animated` resta nella firma ma la finestra scatta.
+        _ = animated
+        panel.setFrame(frame, display: true)
     }
 
     /// Il contenuto compatto è cambiato (es. testo di stato): riadatta.
     func refit() {
         guard !expanded else { return }
-        layout(animated: false)
+        scheduleLayout(animated: false)
+    }
+
+    private var layoutScheduled = false
+    private var layoutAnimated = false
+
+    /// Coalescente: più richieste nello stesso giro diventano un solo layout,
+    /// eseguito fuori dall'aggiornamento SwiftUI in corso.
+    private func scheduleLayout(animated: Bool) {
+        layoutAnimated = layoutAnimated || animated
+        guard !layoutScheduled else { return }
+        layoutScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let animated = self.layoutAnimated
+            self.layoutScheduled = false
+            self.layoutAnimated = false
+            self.layout(animated: animated)
+        }
     }
 }
 

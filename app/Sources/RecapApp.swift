@@ -32,6 +32,11 @@ struct RecapApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Durata dei flag di collaudo --test-record-*: RECAP_TEST_SECONDS (default 15).
+    static var testSeconds: UInt64 {
+        UInt64(ProcessInfo.processInfo.environment["RECAP_TEST_SECONDS"] ?? "") ?? 15
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if ScreenshotRenderer.runIfRequested() { return }
         AppState.shared.onLaunch()
@@ -51,14 +56,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--test-record-audio") {
             Task { @MainActor in
                 await LiveSession.shared.start(mode: .audioOnly)
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: Self.testSeconds * 1_000_000_000)
                 await LiveSession.shared.stop()
             }
         }
         if CommandLine.arguments.contains("--test-record-video") {
             Task { @MainActor in
                 await LiveSession.shared.start(mode: .video)
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: Self.testSeconds * 1_000_000_000)
                 await LiveSession.shared.stop()
             }
         }

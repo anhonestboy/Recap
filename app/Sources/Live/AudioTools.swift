@@ -100,6 +100,13 @@ final class WAVTap {
         let rate = file.processingFormat.sampleRate
         let expected = AVAudioFramePosition(max(0, time) * rate)
         var gap = expected - framesWritten
+        // Difesa: un buco di oltre 10 minuti non è silenzio, è un tempo
+        // sbagliato. Meglio un WAV non allineato che gigabyte di zeri.
+        if gap > AVAudioFramePosition(rate * 600) {
+            appLog("⚠️ WAV tap: buco di \(Int(Double(gap) / rate)) s ignorato (timestamp anomalo)")
+            gap = 0
+            framesWritten = expected
+        }
         while gap > AVAudioFramePosition(rate / 10) {
             let chunk = AVAudioFrameCount(min(gap, AVAudioFramePosition(rate)))
             guard let silence = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunk) else { break }
