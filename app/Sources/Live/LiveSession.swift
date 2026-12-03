@@ -73,7 +73,13 @@ final class LiveSession: ObservableObject {
     private var restartAttempted = false
     private var stopping = false
 
-    private var assetsDir: URL? { sessionFolder?.appendingPathComponent("assets", isDirectory: true) }
+    /// Sottocartella degli asset (es. "assets/slides"), creata al primo uso.
+    private func assetDir(_ subpath: String) -> URL? {
+        guard let folder = sessionFolder else { return nil }
+        let dir = folder.appendingPathComponent(subpath, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
 
     // MARK: - Avvio
 
@@ -93,9 +99,12 @@ final class LiveSession: ObservableObject {
         self.mode = mode
         AppSettings.defaults.set(mode == .audioOnly ? "audioOnly" : "video", forKey: "lastRecordMode")
 
-        let stamp = Self.nameFormatter.string(from: Date())
+        let now = Date()
+        let stamp = Self.nameFormatter.string(from: now)
         baseName = String(localized: "Call \(stamp)")
-        let folder = AppSettings.outputFolder.appendingPathComponent(baseName, isDirectory: true)
+        // output/<mese>/<data ora>: a fine call diventa "<data ora> — <titolo>".
+        let folder = CallFolders.freeFolder(named: CallFolders.stamp(now),
+                                            in: CallFolders.monthFolder(for: now))
         do {
             try FileManager.default.createDirectory(
                 at: folder.appendingPathComponent("assets"), withIntermediateDirectories: true)
@@ -156,6 +165,11 @@ final class LiveSession: ObservableObject {
                     target: target, wantsVideo: wantsVideo,
                     wantsMic: AppSettings.captureMic != "never", fps: fps, handlers: handlers)
             }
+            // L'origine va agganciata PRIMA di start(): i primi buffer arrivano
+            // mentre startCapture è ancora in attesa. Con origin = .zero quei
+            // buffer avevano come tempo l'uptime del Mac (ore) e il WAV degli
+            // altri veniva riempito di ore di silenzio (1,7 GB in un minuto).
+            router.originSource = source
             try await source.start()
             self.source = source
             router.origin = source.origin
@@ -358,7 +372,7 @@ final class LiveSession: ObservableObject {
     }
 
     func clip() async {
-        guard phase == .live, let clipBuffer, let router, let assetsDir, !clipInProgress else { return }
+        guard phase == .live, let clipBuffer, let router, sessionFolder != nil, !clipInProgress else { return }
         let before = Double(AppSettings.liveClipBefore)
         let after = Double(AppSettings.liveClipAfter)
         let centerPTS = router.lastVideoPTS
@@ -366,14 +380,16 @@ final class LiveSession: ObservableObject {
         let id = nextCaptureID
         nextCaptureID += 1
         let name = String(format: "%03d-clip-%@.mp4", id, LiveTime.stamp(time).replacingOccurrences(of: ":", with: "."))
+        let subpath = CallFolders.assetSubpath(for: .clip)
+        guard let dir = assetDir(subpath) else { return }
         clipInProgress = true
         appLog("🎬 Clip: last \(Int(before)) s + next \(Int(after)) s…")
         let shot = await frameAnalyzer?.captureNow()
         do {
             _ = try await clipBuffer.makeClip(
                 center: centerPTS, before: before, after: after,
-                to: assetsDir.appendingPathComponent(name))
-            captures.append(Capture(id: id, kind: .clip, time: time, file: "assets/\(name)",
+                to: dir.appendingPathComponent(name))
+            captures.append(Capture(id: id, kind: .clip, time: time, file: "\(subpath)/\(name)",
                                     ocrText: shot?.ocrText ?? ""))
             appLog("   → \(name)")
         } catch {
@@ -383,19 +399,20 @@ final class LiveSession: ObservableObject {
     }
 
     private func addShot(_ shot: FrameAnalyzer.Shot, kind: Capture.Kind, note: String = "") {
-        guard let assetsDir else { return }
+        let subpath = CallFolders.assetSubpath(for: kind)
+        guard let dir = assetDir(subpath) else { return }
         let id = nextCaptureID
         nextCaptureID += 1
         let suffix = kind == .auto ? "slide" : (kind == .mark ? "mark" : "shot")
         let name = String(format: "%03d-%@-%@.jpg", id, suffix,
                           LiveTime.stamp(shot.time).replacingOccurrences(of: ":", with: "."))
         do {
-            try shot.jpeg.write(to: assetsDir.appendingPathComponent(name))
+            try shot.jpeg.write(to: dir.appendingPathComponent(name))
         } catch {
             appLog("⚠️ Screenshot not saved: \(error.localizedDescription)")
             return
         }
-        captures.append(Capture(id: id, kind: kind, time: shot.time, file: "assets/\(name)",
+        captures.append(Capture(id: id, kind: kind, time: shot.time, file: "\(subpath)/\(name)",
                                 ocrText: shot.ocrText, note: note))
         if kind != .auto { scheduleSoonUpdate() }
     }
@@ -552,7 +569,7 @@ final class LiveSession: ObservableObject {
         // Ciò che era ancora "in corso di riconoscimento" diventa definitivo.
         volatile = [:]
 
-        guard let folder = sessionFolder else { phase = .idle; return }
+        guard var folder = sessionFolder else { phase = .idle; return }
 
         // Chi sono "gli altri": diarizzazione dell'audio di sistema (on-device).
         if let wav = othersWAV, lines.contains(where: { $0.speaker == .others }) {
@@ -566,19 +583,27 @@ final class LiveSession: ObservableObject {
         }
         if let wav = othersWAV { try? FileManager.default.removeItem(at: wav) }
 
-        let transcriptURL = folder.appendingPathComponent("\(baseName)_transcript.txt")
-        try? LivePrompts.transcriptText(lines).write(to: transcriptURL, atomically: true, encoding: .utf8)
+        try? LivePrompts.transcriptText(lines).write(
+            to: folder.appendingPathComponent("\(baseName)_transcript.txt"), atomically: true, encoding: .utf8)
         writeSidecars(folder: folder)
 
         phase = .finishing(String(localized: "Writing the final notes…"))
         let finalNotes = await composeFinalNotes(duration: duration)
+        try? finalNotes.write(to: folder.appendingPathComponent("\(baseName)_notes.md"),
+                              atomically: true, encoding: .utf8)
+
+        // La cartella prende il titolo delle note. I percorsi degli asset sono
+        // relativi alla cartella, quindi note e session.json restano validi.
+        let recordingName = recordingWriter?.url.lastPathComponent
+        recordingWriter = nil
+        folder = CallFolders.renameWithTitle(folder, notes: finalNotes, baseName: baseName)
+        sessionFolder = folder
+        let transcriptURL = folder.appendingPathComponent("\(baseName)_transcript.txt")
         let notesURL = folder.appendingPathComponent("\(baseName)_notes.md")
-        try? finalNotes.write(to: notesURL, atomically: true, encoding: .utf8)
         notes = finalNotes
         notesFileURL = notesURL
 
-        let recording = recordingWriter?.url
-        recordingWriter = nil
+        let recording = recordingName.map { folder.appendingPathComponent($0) }
         let registrySource = recording.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
             ?? transcriptURL
         await ProcessedRegistry.shared.markDone(registrySource, transcript: transcriptURL)
@@ -774,6 +799,8 @@ final class MediaRouter: @unchecked Sendable {
     var clips: ClipRingBuffer?
     var recording: MediaFileWriter?
     var origin: CMTime = .zero
+    /// Sorgente da cui leggere l'origine finché `origin` non è stato fissato.
+    weak var originSource: LiveMediaSource?
     private let tapQueue = DispatchQueue(label: "com.werootbox.recap.live.tap")
     private var detached = false
     private var _lastTime: Double = 0
@@ -794,6 +821,7 @@ final class MediaRouter: @unchecked Sendable {
     private func time(of buffer: CMSampleBuffer) -> Double? {
         let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
         guard pts.isValid else { return nil }
+        let origin = self.origin != .zero ? self.origin : (originSource?.origin ?? .zero)
         return CMTimeSubtract(pts, origin).seconds
     }
 

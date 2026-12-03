@@ -50,7 +50,7 @@ enum CallNotesGenerator {
         switch Detail.current {
         case .normal:
             structure = """
-            # Notes — \(callName)
+            # (a short descriptive title of the call: what it was about, max 8 words, no date)
             ## Summary
             (4-6 sentences summarizing the call)
             ## Topics discussed
@@ -62,7 +62,7 @@ enum CallNotesGenerator {
             """
         case .detailed:
             structure = """
-            # Notes — \(callName)
+            # (a short descriptive title of the call: what it was about, max 8 words, no date)
             ## Summary
             (6-10 sentences summarizing the call)
             ## Topics discussed
@@ -77,7 +77,7 @@ enum CallNotesGenerator {
             """
         case .verydetailed:
             structure = """
-            # Notes — \(callName)
+            # (a short descriptive title of the call: what it was about, max 8 words, no date)
             ## Summary
             (8-12 sentences summarizing the call)
             ## Meeting walkthrough

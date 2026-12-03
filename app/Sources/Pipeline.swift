@@ -14,7 +14,10 @@ enum Pipeline {
     typealias Update = @Sendable (JobStage, Double, UpdateInfo?) -> Void
 
     static func run(videoURL: URL, update: @escaping Update) async {
-        let outDir = AppSettings.outputFolder
+        // Una cartella per registrazione: output/<mese>/<nome file>, poi
+        // rinominata con il titolo delle note. Rielaborando lo stesso file si
+        // riusa la cartella in cui era finito la prima volta.
+        let outDir = await callFolder(for: videoURL)
         do {
             try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         } catch {
@@ -236,6 +239,15 @@ enum Pipeline {
             }
         }
 
+        // 3b. La cartella prende il titolo delle note.
+        if let notesURL = writtenNotes, let notes = try? String(contentsOf: notesURL, encoding: .utf8) {
+            let renamed = CallFolders.renameWithTitle(outDir, notes: notes, baseName: baseName)
+            if renamed != outDir {
+                writtenNotes = renamed.appendingPathComponent(notesURL.lastPathComponent)
+                writtenTranscript = writtenTranscript.map { renamed.appendingPathComponent($0.lastPathComponent) }
+            }
+        }
+
         // 4. Registry BEFORE trashing (afterwards the file stats are gone)
         await ProcessedRegistry.shared.markDone(videoURL, transcript: writtenTranscript)
 
@@ -292,6 +304,22 @@ enum Pipeline {
             return true
         }
         return !tracks.isEmpty
+    }
+
+    /// Cartella della call per questa sorgente: quella già usata (se il file
+    /// era stato elaborato) o una nuova in output/<mese della registrazione>/.
+    private static func callFolder(for videoURL: URL) async -> URL {
+        if let prior = await ProcessedRegistry.shared.knownTranscript(for: videoURL) {
+            let dir = URL(fileURLWithPath: prior).deletingLastPathComponent()
+            if dir.path != AppSettings.outputFolder.path,
+               FileManager.default.fileExists(atPath: dir.path) {
+                return dir
+            }
+        }
+        let values = try? videoURL.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        let date = values?.creationDate ?? values?.contentModificationDate ?? Date()
+        let stem = videoURL.deletingPathExtension().lastPathComponent
+        return CallFolders.freeFolder(named: stem, in: CallFolders.monthFolder(for: date))
     }
 
     /// Reuse the base name already assigned to this source; otherwise the first
