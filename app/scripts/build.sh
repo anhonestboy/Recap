@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 
 APP_NAME=Recap
 BUNDLE_ID=com.werootbox.recap
-VERSION=1.4.1
+VERSION=1.4.2
 BUILD_DIR=build.noindex   # .noindex: Spotlight/Launchpad ignorano le build
 APP="$BUILD_DIR/$APP_NAME.app"
 SDK=$(xcrun --show-sdk-path --sdk macosx)
